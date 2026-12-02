@@ -1,0 +1,151 @@
+---
+title: "4620final"
+author: "qiu.695"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+setwd("/Users/n/Desktop/4620final")
+
+housing <- read.csv("train.csv")
+getwd()
+list.files()
+dim(housing)
+head(housing)
+```
+```{r}
+missing <- colSums(is.na(housing))
+
+missing_table <- data.frame(
+  Variable = names(missing),
+  Missing = as.numeric(missing),
+  Percentage = round(missing / nrow(housing) * 100, 2)
+)
+
+missing_table <- missing_table[missing_table$Missing > 0, ]
+
+missing_table <- missing_table[
+  order(-missing_table$Missing), ]
+
+missing_table
+```
+```{r}
+# Duplicate observations
+sum(duplicated(housing))
+
+# Duplicate IDs
+sum(duplicated(housing$Id))
+
+# Variable types
+table(sapply(housing, class))
+```
+```{r}
+par(mfrow = c(1, 2))
+
+hist(housing$SalePrice,
+     breaks = 30,
+     col = "lightblue",
+     main = "Distribution of Sale Price",
+     xlab = "Sale Price ($)")
+
+hist(log(housing$SalePrice),
+     breaks = 30,
+     col = "lightgreen",
+     main = "Distribution of Log Sale Price",
+     xlab = "Log Sale Price")
+
+par(mfrow = c(1, 1))
+```
+```{r}
+numeric_data <- housing[
+  sapply(housing, is.numeric)
+]
+
+# Remove ID and dwelling class code
+numeric_data$Id <- NULL
+numeric_data$MSSubClass <- NULL
+
+cor_matrix <- cor(numeric_data,
+                  use = "pairwise.complete.obs")
+
+# Correlation with SalePrice
+price_cor <- cor_matrix[, "SalePrice"]
+
+sort(price_cor, decreasing = TRUE)
+```
+```{r}
+library(corrplot)
+
+selected <- c(
+  "SalePrice",
+  "OverallQual",
+  "OverallCond",
+  "GrLivArea",
+  "LotArea",
+  "GarageCars",
+  "GarageArea",
+  "TotalBsmtSF",
+  "X1stFlrSF",
+  "YearBuilt",
+  "YearRemodAdd",
+  "FullBath",
+  "TotRmsAbvGrd"
+)
+
+corrplot(cor_matrix[selected, selected],
+         method = "color",
+         type = "upper",
+         tl.col = "black",
+         tl.srt = 45,
+         addCoef.col = "black",
+         number.cex = 0.6)
+```
+
+```{r}
+housing$HouseAge <- housing$YrSold - housing$YearBuilt
+
+housing$RemodAge <- housing$YrSold - housing$YearRemodAdd
+
+housing$Neighborhood <- factor(housing$Neighborhood)
+m1 <- lm(
+  SalePrice ~ GrLivArea + TotalBsmtSF +
+    LotArea + GarageCars,
+  data = housing
+)
+
+m2 <- update(
+  m1, . ~ . + OverallQual + OverallCond
+)
+
+m3 <- update(
+  m2, . ~ . + HouseAge + RemodAge
+)
+
+m4 <- update(
+  m3, . ~ . + Neighborhood
+)
+models <- list(m1, m2, m3, m4)
+
+results <- data.frame(
+  Model = c("Structure", "Quality", "Age", "Location"),
+  R2 = sapply(models, function(m)
+    summary(m)$r.squared),
+  Adjusted_R2 = sapply(models, function(m)
+    summary(m)$adj.r.squared),
+  AIC = sapply(models, AIC),
+  BIC = sapply(models, BIC)
+)
+
+results$Delta_R2 <- c(NA, diff(results$R2))
+
+results
+anova(m1, m2, m3, m4)
+```
+
+
+
