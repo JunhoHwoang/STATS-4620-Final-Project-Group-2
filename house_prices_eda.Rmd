@@ -1,0 +1,165 @@
+---
+title: "4620 Housing EDA"
+author: "ubhi.4"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(scales)
+library(corrplot)
+library(patchwork)
+```
+
+```{r}
+train <- read_csv("train.csv")
+test <- read_csv("test_new.csv")
+
+# test_new.csv has X1stFlrSF style names, so match them to train
+test <- test |>
+  rename(`1stFlrSF` = X1stFlrSF, `2ndFlrSF` = X2ndFlrSF, `3SsnPorch` = X3SsnPorch)
+```
+
+# 1. Structure
+
+```{r}
+dim(train)
+dim(test)
+
+glimpse(train)
+
+# How many numeric vs categorical columns
+train |>
+  summarise(numeric = sum(map_lgl(train, is.numeric)),
+            character = sum(map_lgl(train, is.character)))
+```
+
+`MSSubClass` is stored as a number but it is really a category (dwelling type code), so treat it that way.
+`OverallQual` and `OverallCond` are ordinal 1 to 10 scales.
+
+```{r}
+train <- train |> mutate(MSSubClass = factor(MSSubClass))
+test <- test |> mutate(MSSubClass = factor(MSSubClass))
+```
+
+# 2. Missing values
+
+```{r}
+missing <- train |>
+  summarise(across(everything(), \(x) sum(is.na(x)))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "n_missing") |>
+  filter(n_missing > 0) |>
+  mutate(pct_missing = n_missing / nrow(train)) |>
+  arrange(desc(n_missing))
+
+missing
+
+missing |>
+  ggplot(aes(x = reorder(variable, pct_missing), y = pct_missing)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  scale_y_continuous(labels = percent) +
+  labs(title = "Percent missing by variable (train)",
+       x = NULL, y = "Percent missing")
+```
+
+Most of these are not truly missing. Per `data_description.txt`, `NA` means "none" for
+`PoolQC`, `MiscFeature`, `Alley`, `Fence`, `FireplaceQu`, the garage variables and the basement variables.
+The real gaps are `LotFrontage`, `MasVnrArea`/`MasVnrType` and the one `Electrical` value.
+
+```{r}
+# Check that garage NAs line up with houses that have no garage
+train |>
+  filter(is.na(GarageType)) |>
+  count(GarageArea)
+
+# Check that basement NAs line up with houses that have no basement
+train |>
+  filter(is.na(BsmtQual)) |>
+  count(TotalBsmtSF)
+```
+
+# 3. The response: SalePrice
+
+```{r}
+summary(train$SalePrice)
+
+p1 <- train |>
+  ggplot(aes(x = SalePrice)) +
+  geom_histogram(bins = 50, fill = "steelblue", color = "white") +
+  scale_x_continuous(labels = dollar) +
+  labs(title = "SalePrice", x = "Sale price", y = "Count")
+
+p2 <- train |>
+  ggplot(aes(x = log(SalePrice))) +
+  geom_histogram(bins = 50, fill = "darkorange", color = "white") +
+  labs(title = "log(SalePrice)", x = "log sale price", y = "Count")
+
+p1 + p2
+```
+
+```{r}
+train |>
+  ggplot(aes(sample = log(SalePrice))) +
+  stat_qq() +
+  stat_qq_line(color = "red") +
+  labs(title = "Normal QQ plot of log(SalePrice)")
+```
+
+
+```{r}
+num_vars <- train |>
+  select(where(is.numeric), -Id) |>
+  names()
+
+cor_with_price <- train |>
+  select(all_of(num_vars)) |>
+  cor(use = "pairwise.complete.obs") |>
+  as_tibble(rownames = "variable") |>
+  select(variable, SalePrice) |>
+  filter(variable != "SalePrice") |>
+  arrange(desc(abs(SalePrice)))
+
+cor_with_price
+
+cor_with_price |>
+  ggplot(aes(x = reorder(variable, SalePrice), y = SalePrice,
+             fill = SalePrice > 0)) +
+  geom_col(show.legend = FALSE) +
+  coord_flip() +
+  labs(title = "Correlation of each numeric variable with SalePrice",
+       x = NULL, y = "Correlation")
+```
+
+## Correlation among the top predictors
+
+```{r, fig.height = 7}
+top_vars <- cor_with_price |>
+  slice_head(n = 12) |>
+  pull(variable)
+
+train |>
+  select(SalePrice, all_of(top_vars)) |>
+  cor(use = "pairwise.complete.obs") |>
+  corrplot(method = "color", type = "upper", addCoef.col = "black",
+           number.cex = 0.6, tl.col = "black", tl.cex = 0.8,
+           title = "Correlation among top 12 predictors", mar = c(0, 0, 2, 0))
+```
+
+Collinear pairs: `GarageCars` and `GarageArea`,
+`GrLivArea` and `TotRmsAbvGrd`, `TotalBsmtSF` and `1stFlrSF`, `YearBuilt` and `GarageYrBlt`.
+
+
+## OverallQual
+
+```{r}
+train |>
+  ggplot(aes(x = factor(OverallQual), y = SalePrice)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.6) +
+  scale_y_continuous(labels = dollar) +
+  labs(title = "SalePrice by overall quality",
+       x = "Overall quality (1 to 10)", y = "Sale price")
+```
+
