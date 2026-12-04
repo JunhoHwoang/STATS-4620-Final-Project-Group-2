@@ -1,0 +1,77 @@
+---
+title: "Ames Housing | Exploratory Data Analysis"
+output:
+  html_document: default
+  pdf_document: default
+params:
+  train_path: train.csv
+---
+
+## Data and prediction goal
+
+The goal is to predict the sale price of a house in Ames, Iowa. Each row represents one house sale. The predictors include physical measurements, ordered quality ratings, and nominal categories such as neighborhood. `MSSubClass` is a dwelling-type code, even though it is stored as a number. `Id` identifies observations and is excluded from the analysis of predictors.
+
+```{r setup, include=FALSE}
+train <- read.csv(params$train_path, na.strings = c("", "NA"))
+price <- train$SalePrice
+stopifnot(!anyNA(price), all(price > 0), !anyNA(train$Id))
+```
+
+The training data contains `r nrow(train)` observations and `r ncol(train)` columns. There are `r sum(duplicated(train$Id))` duplicate IDs. All calculations below use the training set.
+
+## Missing values
+
+```{r missing, echo=FALSE}
+missing <- sort(colSums(is.na(train)), decreasing = TRUE)
+missing <- missing[missing > 0]
+knitr::kable(data.frame(
+  Variable = names(missing),
+  Count = unname(missing),
+  Percent = round(100 * unname(missing) / nrow(train), 1)
+), caption = "Missing entries by variable in the training set.")
+```
+
+The data dictionary uses some missing codes to represent absence of a feature. For example, missing `PoolQC` means no pool. Basement and garage fields also include documented absence codes. Missing `LotFrontage` requires separate treatment. The literal level `None` in `MasVnrType` means no masonry veneer. A blanket complete-case filter would discard most of the training data.
+
+## Sale price distribution
+
+The mean is $`r format(round(mean(price)), big.mark = ",")` and the median is $`r format(median(price), big.mark = ",")`. The raw prices have a long right tail. The natural log makes the distribution more symmetric and is worth evaluating as a response for the linear model. Residual diagnostics will assess the fitted model.
+
+```{r price, echo=FALSE, fig.width=9, fig.height=4, fig.cap="Training sale prices on the dollar scale (left) and natural-log scale (right). Bar heights count sales in each bin."}
+old_par <- par(mfrow = c(1, 2))
+hist(price, breaks = 30, main = "Sale price", xlab = "Sale price (USD)", col = "lightblue")
+hist(log(price), breaks = 30, main = "Log sale price", xlab = "Natural log of sale price", col = "lightblue")
+par(old_par)
+```
+
+## Predictor relationships and unusual observations
+
+```{r relationships, echo=FALSE, fig.width=9, fig.height=4, fig.cap="Sale price by overall quality (left) and above-ground living area (right). Box centers show medians. Open dots on the right represent individual sales. Red markers identify the two sales with more than 4,000 square feet and prices below USD 200,000."}
+flag <- train$GrLivArea > 4000 & price < 200000
+old_par <- par(mfrow = c(1, 2))
+boxplot(price ~ OverallQual, data = train, xlab = "Overall quality rating",
+        ylab = "Sale price (USD)", col = "lightblue")
+plot(train$GrLivArea, price, xlab = "Above-ground living area (sq ft)",
+     ylab = "Sale price (USD)", cex = 0.6, col = "gray35")
+points(train$GrLivArea[flag], price[flag], pch = 19, col = "firebrick")
+par(old_par)
+```
+
+Sale prices generally increase with overall quality and above-ground living area. The two highlighted sales deserve inspection for possible influence in a linear fit. This analysis retains both observations.
+
+```{r correlations, echo=FALSE}
+selected <- c("OverallQual", "GrLivArea", "GarageCars", "GarageArea",
+              "TotalBsmtSF", "X1stFlrSF")
+price_cor <- vapply(train[selected], cor, numeric(1), y = price,
+                    use = "complete.obs")
+knitr::kable(data.frame(Predictor = selected, Pearson_r = round(price_cor, 3)),
+             row.names = FALSE, caption = "Selected predictors and their Pearson correlations with sale price.")
+```
+
+## Collinearity and modeling implications
+
+`GarageCars` and `GarageArea` have Pearson correlation
+`r round(cor(train$GarageCars, train$GarageArea, use = "complete.obs"), 3)`.
+`TotalBsmtSF` and `X1stFlrSF` have correlation
+`r round(cor(train$TotalBsmtSF, train$X1stFlrSF, use = "complete.obs"), 3)`.
+These pairs capture related dimensions of house size or capacity. Consider comparing alternative predictor sets for linear regression and checking coefficient stability. Compare the linear and forest models using validation within the training set, and reserve the test set for final performance evaluation.
