@@ -1,0 +1,47 @@
+---
+title: "Ames Housing | EDA Figures"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+housing <- read.csv("data/train.csv")
+price <- housing$SalePrice
+housing$HouseAge <- housing$YrSold - housing$YearBuilt
+housing$RemodAge <- housing$YrSold - housing$YearRemodAdd
+housing$Neighborhood <- factor(housing$Neighborhood)
+```
+
+```{r predictors, fig.width=9, fig.height=6}
+old_par <- par(mfrow = c(2, 3), mar = c(4, 4, 1, 1))
+for (v in c("TotalBsmtSF", "LotArea", "GarageCars", "OverallCond", "HouseAge", "RemodAge")) {
+  x <- housing[[v]]
+  if (length(unique(x)) < 12) {
+    boxplot(price ~ x, xlab = v, ylab = "Sale price (USD)", col = "lightblue")
+  } else {
+    plot(x, price, xlab = v, ylab = "Sale price (USD)", cex = 0.5, col = "gray40")
+    lines(lowess(x, price), col = "firebrick", lwd = 2)
+  }
+}
+par(old_par)
+```
+
+```{r categorical, fig.width=8, fig.height=5}
+cat_vars <- names(housing)[sapply(housing, function(x) is.character(x) || is.factor(x))]
+cat_levels <- lapply(housing[cat_vars], function(x) { x <- as.character(x); x[is.na(x)] <- "Missing"; x })
+cat_r2 <- sort(sapply(cat_levels, function(x) summary(lm(log(price) ~ x))$r.squared))
+dotchart(tail(cat_r2, 15), xlab = "R-squared with log sale price", pch = 19)
+```
+
+```{r neighborhood, fig.width=8, fig.height=5}
+nb <- sort(table(housing$Neighborhood))
+old_par <- par(mar = c(4, 6, 1, 1))
+barplot(nb, horiz = TRUE, las = 1, cex.names = 0.7, col = "lightblue", xlab = "Sales")
+par(old_par)
+```
+
+```{r timing, fig.width=9, fig.height=4}
+old_par <- par(mfrow = c(1, 2))
+barplot(table(housing$MoSold), xlab = "Month sold", ylab = "Sales", col = "lightblue", cex.names = 0.7)
+boxplot(price ~ YrSold, data = housing, xlab = "Year sold", ylab = "Sale price (USD)", col = "lightblue")
+par(old_par)
+```
