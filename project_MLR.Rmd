@@ -1,0 +1,154 @@
+---
+title: "project_MLR"
+author: "Megan Solly"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r}
+# load libraries and data
+library(tidyverse)
+library(corrplot)
+library(knitr)
+library(MASS)
+library(caret)
+library(car)
+library(lmtest)
+
+train <- read.csv("~/Downloads/train_ames.csv")
+test <- read.csv("~/Downloads/test_new_ames.csv")
+```
+
+# MLR 
+```{r}
+# log transformation of sale price
+train$LogSalePrice <- log(train$SalePrice)
+test$LogSalePrice <- log(test$SalePrice)
+```
+
+```{r}
+model_vars <- c(
+  "LogSalePrice",
+  "OverallQual",
+  "GrLivArea",
+  "GarageCars",
+  "TotalBsmtSF",
+  "FullBath",
+  "YearBuilt",
+  "MasVnrArea",
+  "Fireplaces"
+)
+
+# Removes missing variables from MasVnrArea
+train_mlr <- train[complete.cases(train[, model_vars]), ]
+
+# MLR model
+mlr_model <- lm(
+  LogSalePrice ~ OverallQual +
+    GrLivArea +
+    GarageCars +
+    TotalBsmtSF +
+    FullBath +
+    YearBuilt +
+    MasVnrArea +
+    Fireplaces,
+  data = train_mlr
+)
+
+summary(mlr_model)
+
+# Diagnostic plots
+par(mfrow = c(2, 2))
+graphics::plot(mlr_model)
+par(mfrow = c(1, 1))
+```
+
+For the initial multiple linear regression model, I selected explanatory variables based on their correlations with SalePrice identified during EDA. I also considered multicollinearity and excluded variables that provided overlapping information. For example, GarageArea was excluded because GarageCars was included in the model, as both variables represent aspects of garage size. The initial model included eight predictors: OverallQual, GrLivArea, GarageCars, TotalBsmtSF, FullBath, YearBuilt, MasVnrArea and Fireplaces. The results indicated that FullBath and MasVnrArea were not statistically significant at the 5% significance level.
+
+```{r}
+step_model <- stepAIC(mlr_model,
+                      direction = "backward",
+                      trace = FALSE)
+
+summary(step_model)
+```
+
+The model created by stepwise backward AIC includes the predictors that were statistically significant from the previous model.
+
+```{r}
+mlr_model2 <- lm(
+  LogSalePrice ~ OverallQual +
+    GrLivArea +
+    GarageCars +
+    TotalBsmtSF +
+    YearBuilt +
+    Fireplaces,
+  data = train
+)
+
+summary(mlr_model2)
+
+# Diagnostic plots
+par(mfrow = c(2, 2))
+graphics::plot(mlr_model2)
+par(mfrow = c(1, 1))
+```
+
+For the second multiple linear regression model, it only includes the predictors from the stepwise AIC. It gives very similar results to the first model and the R^2 value is nearly equivalent. Due to both models having similar results, model 2 should be selected since it is more simple.
+
+# 10 fold cross-validation
+```{r}
+set.seed(4620)
+
+control <- trainControl(
+  method = "cv",
+  number = 10
+)
+
+cv_mlr <- train(
+  LogSalePrice ~ OverallQual +
+    GrLivArea +
+    GarageCars +
+    TotalBsmtSF +
+    YearBuilt +
+    Fireplaces,
+  data = train,
+  method = "lm",
+  trControl = control
+)
+
+cv_mlr
+```
+# Test RMSE and MAE
+```{r}
+predictions <- predict(mlr_model2, newdata = test)
+
+RMSE <- sqrt(mean(
+  (test$LogSalePrice - predictions)^2
+))
+
+MAE <- mean(abs(
+  test$LogSalePrice - predictions
+))
+
+RMSE
+MAE
+```
+
+```{r}
+vif(mlr_model2)
+bptest(mlr_model2)
+```
+Collinearity between 1 and 5 is generally accepted so that isn't a concern. Homoscedasticity assumption violated.
+
+```{r}
+# Cook's distance
+cooks_dist <- cooks.distance(mlr_model2)
+
+# Find the 2 observations with the largest Cook's distances
+top_outliers <- order(cooks_dist, decreasing = TRUE)[1:2]
+
+# Display their Cook's distances
+cooks_dist[top_outliers]
+```
+The two main outliers have low prices but high square feet.
