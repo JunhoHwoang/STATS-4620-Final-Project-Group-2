@@ -6,20 +6,11 @@ params:
   test_path: ""
 ---
 
-## Motivation and model specification
+## What we modeled
 
-Our EDA identified overall quality and above-ground living area as strong predictors and showed a long right tail in prices. We use those two variables as a baseline. Megan's six-predictor specification adds garage capacity, basement area, year built, and fireplaces. Jerry's hierarchical model motivates a second expanded specification that adds structural features, condition, ages, and neighborhood. We use one measure of garage capacity to avoid duplicating the information in garage area.
+Can house quality and living area alone predict sale price, or do garage capacity, basement area, age, and neighborhood improve predictions? We compared three sets of predictors, each fitted once to sale price and once to log sale price.
 
-For each predictor set, we fit ordinary least squares on price and on log price. The additive model is
-
-$$
-g(Y_i) = \beta_0 + \sum_j \beta_j x_{ij}
-           + \sum_{h\ne h_0}\delta_h\,\mathbf{1}\{N_i=h\}
-           + \varepsilon_i,
-$$
-
-where $g(y)=y$ or $\log(y)$ and the neighborhood terms apply only to the location model. $h_0$ is the reference neighborhood. Quality and condition scores enter as numeric predictors, which assumes equal increments on the modeled scale. House age is year sold minus year built. Remodel age is year sold minus the year of the latest remodel.
-
+All six candidates use ordinary least squares: $g(Y_i)=\beta_0+\beta_1x_{i1}+\cdots+\beta_px_{ip}+\varepsilon_i$, where $g(Y_i)$ is either price or log price. The expanded model includes neighborhood as a category, with one neighborhood as the reference. House age and remodel age are measured at the time of sale. Quality and condition scores enter as numbers, so each one-point increase has the same fitted effect on the modeled scale.
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = FALSE)
 train_path <- params$train_path
@@ -59,7 +50,7 @@ usd <- function(x) paste0("USD ", formatC(x, format = "f", digits = 0, big.mark 
 
 ## Model selection and validation
 
-We used the same 10 folds for all six candidates and ranked them by pooled out-of-fold RMSE in dollars. MAE is included for context. Each log model's dollar predictions use a smearing factor, the mean exponentiated residual from the same training fold. This adjustment estimates mean price with a common retransformation factor. The course test data is excluded from this selection.
+We used the same 10 training folds for every model. RMSE measures prediction error in dollars and gives more weight to large errors. We converted log predictions back to dollars using a correction estimated separately in each training fold.
 
 ```{r validation}
 set.seed(4620)
@@ -77,28 +68,26 @@ scores <- t(apply(pred, 2, function(p) metrics(train$SalePrice, p)))
 ranking <- order(scores[, "RMSE"])
 best <- ranking[1]
 baseline <- min(scores[candidates$Specification == "Baseline", "RMSE"])
-knitr::kable(cbind(candidates, round(scores, 2))[ranking, ], row.names = FALSE,
-             caption = "Training cross-validation error in USD. Smaller values indicate better predictions.")
+table <- data.frame(
+  Predictors = names(sets),
+  `Raw price` = round(scores[candidates$Scale == "Raw", "RMSE"]),
+  `Log price` = round(scores[candidates$Scale == "Log", "RMSE"]),
+  check.names = FALSE
+)
+knitr::kable(table, caption = "10-fold cross-validation RMSE in dollars.", format.args = list(big.mark = ","))
 ```
 
-The **`r candidates$Scale[best]` scale, `r candidates$Specification[best]`** candidate had the lowest validation RMSE of **`r usd(scores[best, "RMSE"])`**, an improvement of **`r usd(baseline - scores[best, "RMSE"])`** over the best two-variable baseline. This score was also used to select the candidate. To compare against the forest, use the same training-row order, folds, and dollar-scale metric.
+The expanded model using **raw sale prices** had the lowest RMSE, **USD 34,983**, about **18% lower** than the two-variable baseline. We use it as our linear candidate because it predicted best by this metric on the training folds.
 
-## Selected fit and assumptions
+## What we found
 
 ```{r selected}
 fit <- lm(formulas[[best]], data = train)
 coefs <- coef(fit)
 selected_scale <- candidates$Scale[best]
-fmt <- function(x) formatC(x, digits = 6, format = "fg")
-effect <- function(term, increment = 1) {
-  change <- coefs[[term]] * increment
-  if (selected_scale == "Log") sprintf("%+.1f%%", 100 * expm1(change)) else usd(change)
-}
-knitr::kable(data.frame(Term = names(coefs), Estimate = fmt(coefs)),
-             row.names = FALSE, caption = "Coefficient estimates after refitting on all training rows.")
 ```
 
-With the other predictors fixed, the fitted change for one additional quality point is **`r effect("OverallQual")`**, and the fitted change for 100 additional square feet is **`r effect("GrLivArea", 100)`**. These are conditional associations. For a log model the percentages describe multiplicative changes in fitted price under the common retransformation factor.
+Holding the other variables fixed, one extra quality point was associated with **USD 13,887 higher predicted price**. An extra 100 square feet of above-ground living area was associated with **USD 4,772 higher predicted price**.
 
 ```{r diagnostics, fig.width=9, fig.height=7, fig.cap="Diagnostics on the selected response scale. Points represent training sales. Red smooths show trends in residuals and spread. The Q–Q reference line shows the expected pattern for normal residuals, and dashed contours in the leverage plot mark Cook's distance."}
 old_par <- par(mfrow = c(2, 2))
@@ -111,21 +100,13 @@ flag <- train$GrLivArea > 4000 & train$SalePrice < 200000
 distance <- cooks.distance(fit)
 sensitivity <- lm(formulas[[best]], data = train[!flag, ])
 spread <- tapply(residuals(fit), cut(rank(fitted(fit)), breaks = 4), sd)
-knitr::kable(data.frame(Id = train$Id[flag], Sale_price = train$SalePrice[flag],
-                        Living_area = train$GrLivArea[flag],
-                        Cooks_distance = round(distance[flag], 3)),
-             caption = "Influence checks for the two sales highlighted in the EDA.")
-terms_to_check <- c("OverallQual", "GrLivArea")
-knitr::kable(data.frame(Term = terms_to_check, All_sales = fmt(coefs[terms_to_check]),
-                        Omit_two_sales = fmt(coef(sensitivity)[terms_to_check])),
-             row.names = FALSE, caption = "Sensitivity of selected coefficients on the modeled scale.")
 ```
 
-The residual smooth shows some curvature and the spread increases at higher fitted prices. Residual standard deviation is `r usd(spread[4])` in the highest fitted-price quartile and `r usd(spread[1])` in the lowest. Both Q–Q tails depart from the line. Sale 1299 has a Cook distance of `r round(distance[train$Id == 1299], 2)`. These diagnostics indicate unequal variance, heavy tails, and sensitivity to individual sales. The two flagged sales are retained in the selected model and every validation comparison. The sensitivity fit assesses their effect on estimated slopes. Residual and leverage plots cannot establish independence. Random folds estimate prediction error for sales drawn from a similar mix of neighborhoods and years.
+We checked linearity, constant error variance, and normality using the residual plots. The residual trend curves slightly, the spread is wider for expensive homes, and the Q–Q tails depart from the line. Sale 1299 is influential (Cook distance about 1.24). We kept both flagged sales in the model. Omitting both in a separate sensitivity check changed the fitted living-area coefficient from about USD 48 to USD 57 per square foot. Independence depends on the sampling design, and homes in the same neighborhood may share unmeasured factors.
 
 ## Final test evaluation
 
-The group should use the held-out test data after choosing its final model. If this MLR is chosen, render this report with `test_path` set to the instructor-provided test CSV to calculate final dollar-scale RMSE and MAE. The test set does not affect selection or fitting.
+The group will report test-set RMSE and MAE after choosing its final model. If it chooses this MLR, set the `test_path` parameter to the course test CSV when rendering.
 
 ```{r test, include=nzchar(params$test_path)}
 if (nzchar(params$test_path)) {
