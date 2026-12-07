@@ -354,11 +354,11 @@ Regression</h1>
 </div>
 
 
-<div id="what-we-modeled" class="section level2">
-<h2>What we modeled</h2>
+<div id="what-i-modeled" class="section level2">
+<h2>What I modeled</h2>
 <p>Can house quality and living area alone predict sale price, or do
 garage capacity, basement area, age, and neighborhood improve
-predictions? We compared three sets of predictors, each fitted once to
+predictions? I compared three sets of predictors, each fitted once to
 sale price and once to log sale price.</p>
 <p>All six candidates use ordinary least squares: <span class="math inline">\(g(Y_i)=\beta_0+\beta_1x_{i1}+\cdots+\beta_px_{ip}+\varepsilon_i\)</span>,
 where <span class="math inline">\(g(Y_i)\)</span> is either price or log
@@ -369,8 +369,8 @@ one-point increase has the same fitted effect on the modeled scale.</p>
 </div>
 <div id="model-selection-and-validation" class="section level2">
 <h2>Model selection and validation</h2>
-<p>We used the same 10 training folds for every model. RMSE measures
-prediction error in dollars and gives more weight to large errors. We
+<p>I used the same 10 training folds for every model. RMSE measures
+prediction error in dollars and gives more weight to large errors. I
 converted log predictions back to dollars using a correction estimated
 separately in each training fold.</p>
 <table>
@@ -402,12 +402,11 @@ separately in each training fold.</p>
 </table>
 <p>The expanded model using <strong>raw sale prices</strong> had the
 lowest RMSE, <strong>USD 34,983</strong>, about <strong>18%
-lower</strong> than the two-variable baseline. We use it as our linear
-candidate because it predicted best by this metric on the training
-folds.</p>
+lower</strong> than the two-variable baseline. I selected this version
+based on its lower cross-validation RMSE.</p>
 </div>
-<div id="what-we-found" class="section level2">
-<h2>What we found</h2>
+<div id="what-i-found" class="section level2">
+<h2>What I found</h2>
 <p>Holding the other variables fixed, one extra quality point was
 associated with <strong>USD 13,887 higher predicted price</strong>. An
 extra 100 square feet of above-ground living area was associated with
@@ -421,20 +420,22 @@ reference line shows the expected pattern for normal residuals, and
 dashed contours in the leverage plot mark Cook’s distance.
 </p>
 </div>
-<p>We checked linearity, constant error variance, and normality using
-the residual plots. The residual trend curves slightly, the spread is
-wider for expensive homes, and the Q–Q tails depart from the line. Sale
-1299 is influential (Cook distance about 1.24). We kept both flagged
-sales in the model. Omitting both in a separate sensitivity check
-changed the fitted living-area coefficient from about USD 48 to USD 57
-per square foot. Independence depends on the sampling design, and homes
-in the same neighborhood may share unmeasured factors.</p>
+<p>I checked linearity, constant error variance, and normality using the
+residual plots. The residual trend curves slightly, the spread is wider
+for expensive homes, and the Q–Q tails depart from the line. Sale 1299
+is influential (Cook distance about 1.24). I kept both flagged sales in
+the model. Omitting both in a separate sensitivity check changed the
+fitted living-area coefficient from about USD 48 to USD 57 per square
+foot. Independence depends on the sampling design, and homes in the same
+neighborhood may share unmeasured factors.</p>
 </div>
-<div id="final-test-evaluation" class="section level2">
-<h2>Final test evaluation</h2>
-<p>The group will report test-set RMSE and MAE after choosing its final
-model. If it chooses this MLR, set the <code>test_path</code> parameter
-to the course test CSV when rendering.</p>
+<div id="conclusion-and-final-test-evaluation" class="section level2">
+<h2>Conclusion and final test evaluation</h2>
+<p>I would use the raw-price model with structure, age, and neighborhood
+as my linear regression candidate. It produced the lowest
+cross-validation RMSE, although my diagnostics showed more variable
+errors at higher prices. I used the training data to select the model.
+The held-out test set is reserved for evaluating the final model.</p>
 </div>
 
 
