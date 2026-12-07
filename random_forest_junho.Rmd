@@ -1,0 +1,48 @@
+---
+title: "Ames Housing | Random Forest"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+library(randomForest)
+train <- read.csv("data/train.csv")
+test <- read.csv("data/test_new.csv")
+housing <- rbind(train, test)
+in_train <- seq_len(nrow(housing)) <= nrow(train)
+housing$HouseAge <- housing$YrSold - housing$YearBuilt
+housing$RemodAge <- housing$YrSold - housing$YearRemodAdd
+housing$MSSubClass <- as.character(housing$MSSubClass)
+housing$Id <- NULL
+for (v in names(housing)) {
+  x <- housing[[v]]
+  if (is.character(x)) {
+    housing[[v]] <- factor(ifelse(is.na(x), "None", x))
+  } else {
+    housing[[v]][is.na(x)] <- median(x[in_train], na.rm = TRUE)
+  }
+}
+train <- housing[in_train, ]
+test <- housing[!in_train, ]
+stopifnot(!anyNA(train), !anyNA(test))
+```
+
+```{r fit}
+set.seed(4620)
+rf <- randomForest(log(SalePrice) ~ ., data = train, ntree = 500, importance = TRUE)
+rf
+```
+
+```{r trees, fig.width=7, fig.height=4}
+plot(rf, main = "Out-of-bag error by number of trees")
+```
+
+```{r importance, fig.width=8, fig.height=5}
+varImpPlot(rf, type = 1, n.var = 15, main = "Variable importance")
+```
+
+```{r performance}
+pred <- predict(rf, test)
+c(oob_rmse_log = sqrt(tail(rf$mse, 1)),
+  test_rmse_log = sqrt(mean((log(test$SalePrice) - pred)^2)),
+  test_rmse_usd = sqrt(mean((test$SalePrice - exp(pred))^2)))
+```
