@@ -1,0 +1,139 @@
+---
+title: "MLR for Report"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r, include=FALSE}
+# load libraries and data
+library(tidyverse)
+library(corrplot)
+library(knitr)
+library(MASS)
+library(caret)
+library(car)
+library(lmtest)
+
+train <- read.csv("data/train.csv")
+test <- read.csv("data/test_new.csv")
+```
+
+```{r}
+# Transform response variable
+train$LogSalePrice <- log(train$SalePrice)
+test$LogSalePrice <- log(test$SalePrice)
+```
+
+# Model Analysis
+
+## Candidate Models
+
+We investigated several candidate models to compare their predictive performance and select the final model.
+
+### Multiple Linear Regression (MLR)
+
+We investigated MLR as a predictive modeling approach because it provides an interpretable way to examine the relationships between several explanatory variables and the response variable, SalePrice. Based on the EDA, we selected predictors that showed relatively strong relationships with SalePrice. We also considered potential multicollinearity and avoided including variables that represented similar characteristics. 
+
+#### Model Fitting and Variable Selection
+
+```{r}
+# Select predictors
+model_vars <- c(
+  "LogSalePrice",
+  "OverallQual",
+  "GrLivArea",
+  "GarageCars",
+  "TotalBsmtSF",
+  "FullBath",
+  "YearBuilt",
+  "MasVnrArea",
+  "Fireplaces"
+)
+
+# Remove observations with missing values
+train_mlr <- train[
+  complete.cases(train[, model_vars]), 
+]
+
+# Fit MLR model
+mlr_model <- lm(
+  LogSalePrice ~ OverallQual +
+    GrLivArea +
+    GarageCars +
+    TotalBsmtSF +
+    FullBath +
+    YearBuilt +
+    MasVnrArea +
+    Fireplaces,
+  data = train_mlr
+)
+
+summary(mlr_model)
+```
+
+The initial model included eight explanatory variables: OverallQual, GrLivArea, GarageCars, TotalBsmtSF, FullBath, YearBuilt, MasVnrArea, and Fireplaces. The model was fitted using the training dataset, with log-transformed SalePrice as the response variable. 
+
+We examined the estimated coefficients and p-values to analyze the relationship between each predictor and the response. The initial model indicated that FullBath and MasVnrArea were not statistically significant at the 5% significance level. This suggested that these variables provided limited additional explanatory information after accounting for the other predictors.
+
+#### Stepwise Model Selection
+
+```{r}
+step_model <- stepAIC(
+  mlr_model,
+  direction = "backward",
+  trace = FALSE
+)
+
+summary(step_model)
+```
+
+To investigate if a simpler model could provide similar predictive performance, we used backward stepwise AIC. This procedure begins with the full model and iteratively removes predictors to improve the AIC, balancing model fit and complexity. The resulting model provided a more parsimonious model compared to the initial model. We used the selected predictors to fit a multiple linear regression model. 
+
+#### Final Candidate Model
+```{r}
+mlr_model2 <- lm(
+  LogSalePrice ~ OverallQual +
+    GrLivArea +
+    GarageCars +
+    TotalBsmtSF +
+    YearBuilt +
+    Fireplaces,
+  data = train_mlr
+)
+
+summary(mlr_model2)
+```
+
+Based on the results of the backward stepwise AIC procedure, we fitted a second model containing 6 predictors: OverallQual, GrLivArea, GarageCars, TotalBsmtSF, YearBuilt, and Fireplaces. The second model maintained a similar $R^2$ value to the initial model while having less predictors. This model was retained as our final MLR candidate for comparison with the other modeling approaches investigated by the group.
+
+```{r}
+# Diagnostic plots
+par(mfrow = c(2, 2))
+graphics::plot(mlr_model2)
+par(mfrow = c(1, 1))
+```
+
+We evaluated the assumptions of multiple linear regression using diagnostic plots. The residuals-versus-fitted plot was examined to assess linearity and constant error variance, while the normal Q-Q plot was used to evaluate the normality of the residuals. We also examained the scale-location and residuals-versus-leverage plots to find potential issues with unequal variance and influential observations. The diagnostic plots suggested evidence of heteroscedasticity and identified two potentially influential observations. These findings indicated that the constant variance assumption was not fully satisfied and that certain observations may have a large influence on the fitted model.
+
+#### Model Validation
+```{r}
+set.seed(4620)
+
+control <- trainControl(
+  method = "cv",
+  number = 10
+)
+
+cv_mlr <- train(
+  formula(mlr_model2),
+  data = train_mlr,
+  method = "lm",
+  trControl = control
+)
+
+cv_mlr
+```
+
+To evaluate the predictive performance of the MLR model, we performed 10-fold cross validation using the training dataset. The resulting RMSE of 0.171 provided a measure of prediction error on the log-transformed SalePrice scale. This allowed us to compare the predictive performance of MLR compared to the other modeling methods tested.
+
+
