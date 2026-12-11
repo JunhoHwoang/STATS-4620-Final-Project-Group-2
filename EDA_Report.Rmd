@@ -19,7 +19,9 @@ usd <- function(x) paste0("USD ", formatC(x, digits = 0, format = "f", big.mark 
 price_axis <- function(at) axis(2, at = at, labels = paste0(at / 1000, "k"), las = 1)
 ```
 
-We used the Ames Housing data to study what helps predict home sale prices. Each row in the training data is one home sale. There are `r format(nrow(eda), big.mark = ",")` sales and `r ncol(eda) - 2` predictors, plus the sale price and an ID. Living area is numeric, overall quality is an ordered rating, and neighborhood is categorical. The dwelling type code (`MSSubClass`) looks numeric, but it represents categories. We found `r sum(duplicated(eda$Id))` duplicate IDs and `r sum(duplicated(eda))` duplicate rows. We used only the training data for this section.
+## Training Data Overview
+
+We explored the Ames Housing training data to identify variables that might help predict SalePrice. what helps predict home sale prices. Each row in the training data is one home sale. There are `r format(nrow(eda), big.mark = ",")` sales and `r ncol(eda) - 2` predictors, plus the sale price and an ID. Living area is numeric, overall quality is an ordered rating, and neighborhood is categorical. The dwelling type code (`MSSubClass`) looks numeric, but it represents categories. We found `r sum(duplicated(eda$Id))` duplicate IDs and `r sum(duplicated(eda))` duplicate rows. We used only the training data for this section.
 
 ## Missing Values and Absent Features
 
@@ -37,11 +39,11 @@ garage_zero <- sum(garage_missing & eda$GarageArea == 0, na.rm = TRUE)
 basement_zero <- sum(basement_missing & eda$TotalBsmtSF == 0, na.rm = TRUE)
 ```
 
-We used the data dictionary to understand the missing values. A missing pool quality rating means the home has no pool. All `r garage_zero` homes with a missing garage type had zero garage area, and all `r basement_zero` homes with missing basement quality had zero basement area. Lot frontage was missing for `r n_missing[["LotFrontage"]]` sales. In the masonry veneer column, `None` means the home has no veneer. If we dropped every row with any missing value, we would lose `r round(100 * mean(!complete.cases(eda)), 1)`% of the training sales.
+We checked the number of missing values and used the data dictionary to understand what they represented. A missing pool quality rating means the home has no pool. All `r garage_zero` homes with a missing garage type had zero garage area, and all `r basement_zero` homes with missing basement quality had zero basement area. Lot frontage was missing for `r n_missing[["LotFrontage"]]` sales. In the masonry veneer column, `None` means the home has no veneer. If we dropped every row with any missing value, we would lose `r round(100 * mean(!complete.cases(eda)), 1)`% of the training sales.
 
 ## Sale Price Distribution
 
-The median sale price was `r usd(median(sale))`, and the mean was `r usd(mean(sale))`. Prices ranged from `r usd(min(sale))` to `r usd(max(sale))`. In Figure 1, the original prices have a long right tail. The log prices look more symmetric, so we tried modeling log sale price.
+To assess the shape of the response, we compared histograms of SalePrice and log(SalePrice) in Figure 1. The median sale price was `r usd(median(sale))`, and the mean was `r usd(mean(sale))`. Prices ranged from `r usd(min(sale))` to `r usd(max(sale))`. In Figure 1, the original prices have a long right tail. The log prices look more symmetric, so we tried modeling log sale price.
 
 ```{r eda-price, echo=FALSE, fig.width=8.5, fig.height=3.7, fig.cap="Figure 1. Training sale prices in dollars (left) and after taking the natural log (right). Blue bars show the number of sales in each bin."}
 old_par <- par(mfrow = c(1, 2), mar = c(4.4, 4, 2, 1))
@@ -55,9 +57,9 @@ hist(log(sale), breaks = 30, main = "Log sale price", xlab = "Natural log of sal
 par(old_par)
 ```
 
-### Predictors and unusual sales
+### Key Predictors and Unusual Sales
 
-Homes with higher quality ratings and more living area generally sold for more. The correlations with sale price were `r sprintf("%.2f", cor(eda$OverallQual, sale))` for overall quality and `r sprintf("%.2f", cor(eda$GrLivArea, sale))` for above-ground living area. Figure 2 also shows two homes with more than 4,000 square feet of living area that sold for under USD 200,000. We kept both sales in the EDA and flagged them for a closer look during modeling.
+We examined how overall quality and above-ground living area relate to SalePrice. As shown in Figure 2, homes with higher quality ratings and more living area generally sold for more. The correlations with sale price were `r sprintf("%.2f", cor(eda$OverallQual, sale))` for overall quality and `r sprintf("%.2f", cor(eda$GrLivArea, sale))` for above-ground living area. Figure 2 also shows two homes with more than 4,000 square feet of living area that sold for under USD 200,000. We kept both sales in the EDA and flagged them for a closer look during modeling.
 
 ```{r eda-predictors, echo=FALSE, fig.width=8.5, fig.height=3.9, fig.cap="Figure 2. Training sale price by overall quality (left) and above-ground living area (right). The line inside each box marks the median, the box spans the middle 50% of sales, and open circles lie beyond the whiskers. Each gray scatterplot point represents one sale. Red triangles identify sales above 4,000 square feet and below USD 200,000."}
 flag <- eda$GrLivArea > 4000 & sale < 200000
@@ -74,7 +76,9 @@ points(eda$GrLivArea[flag], sale[flag], pch = 17, cex = 1.2, col = "firebrick")
 par(old_par)
 ```
 
-Figure 3 shows that sale prices vary across neighborhoods. The homes sold in each neighborhood also differ in size, quality, and other features. We considered neighborhood, house age, and time since remodeling as possible predictors.
+### Neighborhood Differences
+
+We compared sale prices across neighborhoods using the boxplots in Figure 3. Sale prices varied across neighborhoods. The homes sold in each neighborhood also differ in size, quality, and other features. We considered neighborhood, house age, and time since remodeling as possible predictors.
 
 ```{r eda-neighborhood, echo=FALSE, fig.width=8.5, fig.height=6.1, fig.cap="Figure 3. Training sale prices across Ames neighborhoods, sorted by median. Box lines mark medians, boxes span the middle 50% of sales, and open circles mark observations beyond the whiskers. The number beside each neighborhood is its training sample size."}
 nb <- reorder(eda$Neighborhood, sale, median)
@@ -88,9 +92,15 @@ axis(1, at = axis_prices, labels = axis_prices / 1000)
 par(old_par)
 ```
 
-## Implications for Modeling
+## Predictor Correlations and Modeling
 
-Garage capacity and garage area have a Pearson correlation of `r sprintf("%.2f", cor(eda$GarageCars, eda$GarageArea))`. Total basement area and first-floor area also overlap (`r sprintf("%.2f", cor(eda$TotalBsmtSF, eda$X1stFlrSF))`). Strongly correlated predictors can make individual regression coefficients harder to interpret. We used these findings to guide model development. For the multiple linear regression candidate, garage capacity and basement area represented features with overlapping measurements. For the broader predictor set, we considered Lasso because its penalty shrinks coefficients and can set some to zero. The right-skewed response motivated trying log sale price. We used training data for model selection and reserved the held-out test set for final evaluation.
+### Collinearity Among Predictors
+
+We checked Pearson correlations between predictors that measure similar features. Garage capacity and garage area have a Pearson correlation of `r sprintf("%.2f", cor(eda$GarageCars, eda$GarageArea))`. Total basement area and first-floor area also overlap (`r sprintf("%.2f", cor(eda$TotalBsmtSF, eda$X1stFlrSF))`). Strongly correlated predictors can make individual regression coefficients harder to interpret.
+
+### Implications for Model Selection
+
+We used these findings to guide model development. For the multiple linear regression candidate, garage capacity and basement area represented features with overlapping measurements. For the broader predictor set, we considered Lasso because its penalty shrinks coefficients and can set some to zero. The right-skewed response motivated trying log sale price. We used training data for model selection and reserved the held-out test set for final evaluation.
 
 ## Data and Analysis Sources
 
