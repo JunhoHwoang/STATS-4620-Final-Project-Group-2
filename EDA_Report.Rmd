@@ -19,7 +19,7 @@ usd <- function(x) paste0("USD ", formatC(x, digits = 0, format = "f", big.mark 
 price_axis <- function(at) axis(2, at = at, labels = paste0(at / 1000, "k"), las = 1)
 ```
 
-We analyzed the Ames Housing data to identify predictors of the sale price of residential properties in Ames, Iowa. Each training row represents one sale. The training set has `r format(nrow(eda), big.mark = ",")` sales and `r ncol(eda) - 2` predictors, plus the response (`SalePrice`) and an identifier (`Id`). Predictors include numerical measurements such as living area, ordered ratings such as overall quality, and categories such as neighborhood. The numeric-looking dwelling code `MSSubClass` represents a category. We found `r sum(duplicated(eda$Id))` duplicate IDs and `r sum(duplicated(eda))` duplicate rows. Every result in this section uses the training set.
+We used the Ames Housing data to study what helps predict home sale prices. Each row in the training data is one home sale. There are `r format(nrow(eda), big.mark = ",")` sales and `r ncol(eda) - 2` predictors, plus the sale price and an ID. Living area is numeric, overall quality is an ordered rating, and neighborhood is categorical. The dwelling type code (`MSSubClass`) looks numeric, but it represents categories. We found `r sum(duplicated(eda$Id))` duplicate IDs and `r sum(duplicated(eda))` duplicate rows. We used only the training data for this section.
 
 ## Missing Values and Absent Features
 
@@ -37,11 +37,11 @@ garage_zero <- sum(garage_missing & eda$GarageArea == 0, na.rm = TRUE)
 basement_zero <- sum(basement_missing & eda$TotalBsmtSF == 0, na.rm = TRUE)
 ```
 
-The data dictionary records the absence of some features using `NA`. For example, missing pool quality indicates no pool. The area measurements support this interpretation for the garage and basement fields. All `r garage_zero` homes with a missing garage type have zero garage area, and all `r basement_zero` homes with missing basement quality have zero basement area. We found unrecorded `LotFrontage` for `r n_missing[["LotFrontage"]]` sales and treat these as missing measurements. The literal value `None` in `MasVnrType` is a valid category for homes without masonry veneer. These distinctions matter because dropping every row with any missing field would discard `r round(100 * mean(!complete.cases(eda)), 1)`% of the training sales.
+We used the data dictionary to understand the missing values. A missing pool quality rating means the home has no pool. All `r garage_zero` homes with a missing garage type had zero garage area, and all `r basement_zero` homes with missing basement quality had zero basement area. Lot frontage was missing for `r n_missing[["LotFrontage"]]` sales. In the masonry veneer column, `None` means the home has no veneer. If we dropped every row with any missing value, we would lose `r round(100 * mean(!complete.cases(eda)), 1)`% of the training sales.
 
 ## Sale Price Distribution
 
-The median sale price is `r usd(median(sale))`, and the mean is `r usd(mean(sale))`. Prices range from `r usd(min(sale))` to `r usd(max(sale))`. Figure 1 shows the long right tail on the dollar scale and the more symmetric distribution after taking logs. This motivates comparing both response scales during model development. Residual plots later assess the assumptions of the fitted models.
+The median sale price was `r usd(median(sale))`, and the mean was `r usd(mean(sale))`. Prices ranged from `r usd(min(sale))` to `r usd(max(sale))`. In Figure 1, the original prices have a long right tail. The log prices look more symmetric, so we tried modeling log sale price.
 
 ```{r eda-price, echo=FALSE, fig.width=8.5, fig.height=3.7, fig.cap="Figure 1. Training sale prices in dollars (left) and after taking the natural log (right). Blue bars show the number of sales in each bin."}
 old_par <- par(mfrow = c(1, 2), mar = c(4.4, 4, 2, 1))
@@ -57,7 +57,7 @@ par(old_par)
 
 ### Predictors and unusual sales
 
-Overall quality and above-ground living area show strong positive associations with sale price, with Pearson correlations of `r sprintf("%.2f", cor(eda$OverallQual, sale))` and `r sprintf("%.2f", cor(eda$GrLivArea, sale))`, respectively. The right panel of Figure 2 highlights two sales with more than 4,000 square feet of living area and prices under USD 200,000. We retained both observations for the descriptive analysis and flagged them for model diagnostics.
+Homes with higher quality ratings and more living area generally sold for more. The correlations with sale price were `r sprintf("%.2f", cor(eda$OverallQual, sale))` for overall quality and `r sprintf("%.2f", cor(eda$GrLivArea, sale))` for above-ground living area. Figure 2 also shows two homes with more than 4,000 square feet of living area that sold for under USD 200,000. We kept both sales in the EDA and flagged them for a closer look during modeling.
 
 ```{r eda-predictors, echo=FALSE, fig.width=8.5, fig.height=3.9, fig.cap="Figure 2. Training sale price by overall quality (left) and above-ground living area (right). The line inside each box marks the median, the box spans the middle 50% of sales, and open circles lie beyond the whiskers. Each gray scatterplot point represents one sale. Red triangles identify sales above 4,000 square feet and below USD 200,000."}
 flag <- eda$GrLivArea > 4000 & sale < 200000
@@ -74,7 +74,7 @@ points(eda$GrLivArea[flag], sale[flag], pch = 17, cex = 1.2, col = "firebrick")
 par(old_par)
 ```
 
-Sale prices also vary across neighborhoods (Figure 3), supporting location as a candidate predictor. The neighborhood comparisons are descriptive and reflect differences in the homes sold as well as location. We also considered age at sale and time since remodeling alongside physical features.
+Figure 3 shows that sale prices vary across neighborhoods. The homes sold in each neighborhood also differ in size, quality, and other features. We considered neighborhood, house age, and time since remodeling as possible predictors.
 
 ```{r eda-neighborhood, echo=FALSE, fig.width=8.5, fig.height=6.1, fig.cap="Figure 3. Training sale prices across Ames neighborhoods, sorted by median. Box lines mark medians, boxes span the middle 50% of sales, and open circles mark observations beyond the whiskers. The number beside each neighborhood is its training sample size."}
 nb <- reorder(eda$Neighborhood, sale, median)
