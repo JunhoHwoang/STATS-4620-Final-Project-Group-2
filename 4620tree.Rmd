@@ -1,0 +1,96 @@
+---
+title: "4620final"
+author: "qiu.695"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+```{r}
+ames <- read.csv("/Users/n/Desktop/4620final/train.csv")
+
+ames$HouseAge <- ames$YrSold - ames$YearBuilt
+ames$RemodAge <- ames$YrSold - ames$YearRemodAdd
+ames$Neighborhood <- factor(ames$Neighborhood)
+
+dim(ames)
+head(ames$SalePrice)
+```
+```{r}
+library(rpart)
+library(rpart.plot)
+
+set.seed(4620)
+
+final_tree <- rpart(
+  log(SalePrice) ~ OverallQual + GrLivArea +
+    GarageCars + TotalBsmtSF +
+    YearBuilt + Fireplaces,
+  data = ames,
+  method = "anova",
+  control = rpart.control(
+    maxdepth = 4,
+    cp = 0.005,
+    minsplit = 20,
+    xval = 10
+  )
+)
+
+rpart.plot(
+  final_tree,
+  type = 2,
+  extra = 101,
+  fallen.leaves = TRUE,
+  box.palette = "Blues",
+  digits = 4,
+  main = "Regression Tree"
+)
+```
+
+```{r}
+actual <- log(ames$SalePrice)
+pred <- predict(final_tree, newdata = ames)
+
+R2 <- 1 - sum((actual - pred)^2) /
+  sum((actual - mean(actual))^2)
+
+R2
+```
+
+```{r}
+test <- read.csv("/Users/n/Downloads/test_new.csv")
+
+actual_test <- log(test$SalePrice)
+pred_test <- predict(final_tree, newdata = test)
+
+RMSE <- sqrt(mean((actual_test - pred_test)^2))
+MAE <- mean(abs(actual_test - pred_test))
+
+data.frame(R2, RMSE, MAE)
+```
+
+```{r}
+png(
+  "Regression_Tree_Depth4.png",
+  width = 4800,
+  height = 2400,
+  res = 300,
+  type = "quartz"
+)
+
+rpart.plot(
+  final_tree,
+  type = 2,
+  extra = 101,
+  fallen.leaves = TRUE,
+  box.palette = "Blues",
+  digits = 4
+)
+
+dev.off()
+```
+
+
+
