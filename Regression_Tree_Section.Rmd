@@ -1,0 +1,237 @@
+---
+title: "Regression Tree Analysis"
+output: html_document
+---
+
+<!-- To add this section to the group report, copy everything below this comment into the main Rmd; do not copy the YAML header above. -->
+
+```{r regression-tree-setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  out.width = "95%"
+)
+
+library(rpart)
+library(rpart.plot)
+library(knitr)
+
+find_data_file <- function(filename) {
+  candidates <- c(
+    file.path("data", filename),
+    filename,
+    file.path("..", "data", filename),
+    file.path("..", filename)
+  )
+  found <- candidates[file.exists(candidates)]
+  if (length(found) == 0) {
+    stop(
+      paste0(
+        "Cannot find ", filename, ". Put train.csv and test_new.csv ",
+        "beside this Rmd or in a data/ subfolder."
+      ),
+      call. = FALSE
+    )
+  }
+  found[1]
+}
+
+train <- read.csv(find_data_file("train.csv"))
+test <- read.csv(find_data_file("test_new.csv"))
+
+required_vars <- c(
+  "SalePrice", "OverallQual", "GrLivArea", "GarageCars",
+  "TotalBsmtSF", "YearBuilt", "Fireplaces"
+)
+
+stopifnot(
+  all(required_vars %in% names(train)),
+  all(required_vars %in% names(test)),
+  all(complete.cases(train[, required_vars])),
+  all(complete.cases(test[, required_vars])),
+  all(train$SalePrice > 0),
+  all(test$SalePrice > 0)
+)
+
+tree_formula <- log(SalePrice) ~ OverallQual + GrLivArea +
+  GarageCars + TotalBsmtSF + YearBuilt + Fireplaces
+
+model_metrics <- function(actual, predicted) {
+  data.frame(
+    R2 = 1 - sum((actual - predicted)^2) /
+      sum((actual - mean(actual))^2),
+    RMSE = sqrt(mean((actual - predicted)^2)),
+    MAE = mean(abs(actual - predicted))
+  )
+}
+
+tree_summary <- function(model, label) {
+  predicted <- predict(model, newdata = train)
+  values <- model_metrics(log(train$SalePrice), predicted)
+  data.frame(
+    Model = label,
+    Terminal_Nodes = sum(model$frame$var == "<leaf>"),
+    Training_R2 = values$R2,
+    Training_RMSE = values$RMSE
+  )
+}
+```
+
+# Regression Tree Analysis
+
+## Motivation and Model Definition
+
+We investigated a regression tree because it can represent nonlinear relationships and conditional interactions without specifying them in advance. To make the results comparable with the final multiple linear regression candidate, we used the same six predictors and modeled the natural logarithm of `SalePrice`.
+
+A regression tree recursively partitions the predictor space into regions $R_1,\ldots,R_M$. Within each terminal region, the fitted value is the mean log sale price of the training observations in that region. The splits are selected to reduce the residual sum of squares:
+
+$$
+\min_{R_1,\ldots,R_M}\sum_{m=1}^{M}\sum_{i:x_i\in R_m}
+\left(y_i-\bar{y}_{R_m}\right)^2.
+$$
+
+Unlike linear regression, a regression tree does not require a linear mean function, normally distributed errors, or constant variance to produce predictions. Its main risks are instability and overfitting, so tree size must be controlled and predictive performance must be validated.
+
+## Model Construction and Selection
+
+All model construction and selection used the training data only. We first fit a relatively large tree and used its 10-fold cross-validation table to obtain a cost-complexity value under the one-standard-error rule. We also fit the prespecified depth-four tree used in the final report. The depth restriction favors a tree that can be displayed and interpreted as a set of decision rules.
+
+```{r fit-models}
+set.seed(4620)
+
+original_tree <- rpart(
+  tree_formula,
+  data = train,
+  method = "anova",
+  control = rpart.control(
+    cp = 0.001,
+    minsplit = 20,
+    xval = 10
+  )
+)
+
+cp_table <- original_tree$cptable
+min_row <- which.min(cp_table[, "xerror"])
+one_se_limit <- cp_table[min_row, "xerror"] + cp_table[min_row, "xstd"]
+cp_1se <- max(cp_table[cp_table[, "xerror"] <= one_se_limit, "CP"])
+one_se_tree <- prune(original_tree, cp = cp_1se)
+
+set.seed(4620)
+final_tree <- rpart(
+  tree_formula,
+  data = train,
+  method = "anova",
+  control = rpart.control(
+    cp = 0.005,
+    minsplit = 20,
+    maxdepth = 4,
+    xval = 10
+  )
+)
+
+model_comparison <- rbind(
+  tree_summary(original_tree, "Original tree"),
+  tree_summary(one_se_tree, "1-SE pruned tree"),
+  tree_summary(final_tree, "Depth-four tree")
+)
+
+kable(
+  model_comparison,
+  digits = c(0, 0, 0, 4, 4),
+  col.names = c("Model", "Terminal nodes", "Training R-squared", "Training RMSE"),
+  caption = paste(
+    "Training fit and complexity of the candidate regression trees.",
+    "Training fit is reported for description, not as validation evidence."
+  )
+)
+```
+
+The original and 1-SE trees fit the training data more closely, but they contain 44 and 28 terminal nodes, respectively. We retained the depth-four tree with 13 terminal nodes as an interpretation-oriented compromise. This choice was made before examining final test performance; it is not presented as the cross-validation-optimal tree.
+
+## Final Tree and Interpretation
+
+```{r final-tree-plot, fig.width=15, fig.height=8, fig.cap="Final depth-four regression tree for log sale price. Each internal label gives a splitting rule; each terminal node reports the predicted log sale price, the percentage of training observations in the node, and the node sample size. Darker blue nodes have higher fitted values."}
+rpart.plot(
+  final_tree,
+  type = 2,
+  extra = 101,
+  fallen.leaves = TRUE,
+  box.palette = "Blues",
+  digits = 4,
+  tweak = 1.05
+)
+```
+
+Overall quality provides the first split, so it is the strongest initial separator of housing prices in this tree. Later branches use living area, basement area, garage capacity, and construction year under different conditions. These conditional rules illustrate how the tree captures nonlinear effects and interactions. `Fireplaces` was available to the model but was not used as a primary split in the final tree.
+
+```{r variable-importance, fig.width=8, fig.height=4.8, fig.cap="Relative split-based variable importance for the final depth-four tree. Bars show each predictor's share of the total improvement attributed by rpart; these percentages are descriptive and are not independent variance contributions."}
+importance <- sort(final_tree$variable.importance, decreasing = TRUE)
+importance <- 100 * importance / sum(importance)
+
+par(mar = c(4.5, 7.5, 1, 1))
+barplot(
+  rev(importance),
+  horiz = TRUE,
+  las = 1,
+  col = "steelblue",
+  border = NA,
+  xlab = "Relative importance (%)"
+)
+```
+
+## Validation and Predictive Performance
+
+We used 10-fold cross-validation within the training data to estimate out-of-sample performance during model development. The folds are fixed by the seed, and the same depth-four settings are refit in each training fold. Predictions are then pooled across the held-out folds. The independent test set is used only once for final performance reporting, as required by the project instructions.
+
+```{r cross-validation}
+set.seed(4620)
+fold_id <- sample(rep(1:10, length.out = nrow(train)))
+cv_prediction <- rep(NA_real_, nrow(train))
+
+for (fold in 1:10) {
+  cv_model <- rpart(
+    tree_formula,
+    data = train[fold_id != fold, ],
+    method = "anova",
+    control = rpart.control(
+      cp = 0.005,
+      minsplit = 20,
+      maxdepth = 4,
+      xval = 0
+    )
+  )
+
+  cv_prediction[fold_id == fold] <- predict(
+    cv_model,
+    newdata = train[fold_id == fold, ]
+  )
+}
+
+validation_results <- rbind(
+  "10-fold cross-validation" = model_metrics(
+    log(train$SalePrice), cv_prediction
+  ),
+  "Independent test set" = model_metrics(
+    log(test$SalePrice), predict(final_tree, newdata = test)
+  )
+)
+
+kable(
+  validation_results,
+  digits = 4,
+  col.names = c("R-squared", "RMSE", "MAE"),
+  caption = paste(
+    "Predictive performance of the depth-four regression tree on the natural-log price scale.",
+    "Lower RMSE and MAE indicate better prediction."
+  )
+)
+```
+
+The pooled cross-validation RMSE is 0.2076. On the independent test set, the model obtains $R^2 = 0.7572$, RMSE = 0.2021, and MAE = 0.1479 on the log-price scale. The similar cross-validation and test errors provide evidence that the reported test performance is plausible rather than an artifact of training fit.
+
+## Discussion
+
+The depth-four tree provides concise, interpretable decision rules and captures nonlinear structure that a main-effects linear model cannot express directly. Its main limitation is that a single tree can change when the training sample changes, and restricting depth sacrifices predictive accuracy for readability. Therefore, this model is most useful as an interpretable description of important conditional patterns; ensemble tree methods may provide more accurate and stable predictions.
+
