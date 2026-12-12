@@ -1,0 +1,288 @@
+---
+title: "4620 Housing Lasso Model"
+author: "ubhi.4"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(scales)
+library(patchwork)
+library(glmnet)
+```
+
+```{r}
+train <- read_csv("train.csv")
+test <- read_csv("test_new.csv")
+
+# test_new.csv has X1stFlrSF style names, so match them to train
+test <- test |>
+  rename(`1stFlrSF` = X1stFlrSF, `2ndFlrSF` = X2ndFlrSF, `3SsnPorch` = X3SsnPorch)
+
+train <- train |> mutate(MSSubClass = factor(MSSubClass))
+test <- test |> mutate(MSSubClass = factor(MSSubClass))
+```
+
+The goal is to predict sale price with a lasso regression on log sale price.
+`MSSubClass` is stored as a number but it is really a dwelling type code, so it is treated as a factor.
+
+# 1. Data cleaning
+
+Lasso needs a value in every cell, so the missing values have to be filled first.
+For variables where `NA` means the house does not have that feature, like no garage or no pool, `NA` is changed to "None" and the matching areas are set to 0.
+The two training houses over 4500 sq ft are removed since they sold for far less than their size would predict.
+
+```{r}
+# Categorical NAs that mean "none"
+none_vars <- c("Alley", "PoolQC", "Fence", "MiscFeature", "FireplaceQu",
+               "GarageType", "GarageFinish", "GarageQual", "GarageCond",
+               "BsmtQual", "BsmtCond", "BsmtExposure", "BsmtFinType1",
+               "BsmtFinType2", "MasVnrType")
+
+## ^ Variables that have missing values listed as NA, need to be changed to None as lasso requires a value in each cell
+
+train_clean <- train |>
+  filter(GrLivArea < 4500) |>
+  mutate(across(all_of(none_vars), \(x) replace_na(x, "None")), ## Replace all NA with None
+         Electrical = replace_na(Electrical, "SBrkr"), ## Missing value filled with most common
+         MasVnrArea = replace_na(MasVnrArea, 0), ## Treat none as 0
+         GarageYrBlt = if_else(is.na(GarageYrBlt), YearBuilt, GarageYrBlt)) |> ## If a house has no garage put it as year house was built
+  group_by(Neighborhood) |>
+  mutate(LotFrontage = replace_na(LotFrontage, median(LotFrontage, na.rm = TRUE))) |> ## Fill missing values with neighborhood median
+  ungroup()
+
+## Used AI above to help clean data so Lasso model could be made
+```
+
+The test set is cleaned the same way, using the neighborhood medians from train.
+A few variables have gaps that only show up in test, so those are filled with 0 or the most common value.
+
+```{r}
+# Neighborhood medians from train, so the test set isn't filled using its own values
+frontage_medians <- train_clean |>
+  group_by(Neighborhood) |>
+  summarise(med_frontage = median(LotFrontage))
+
+test_clean <- test |>
+  mutate(across(all_of(none_vars), \(x) replace_na(x, "None")),
+         MasVnrArea = replace_na(MasVnrArea, 0),
+         GarageYrBlt = if_else(is.na(GarageYrBlt), YearBuilt, GarageYrBlt),
+         # Extra gaps that only show up in test
+         BsmtFullBath = replace_na(BsmtFullBath, 0),
+         BsmtHalfBath = replace_na(BsmtHalfBath, 0),
+         Utilities = replace_na(Utilities, "AllPub"),
+         KitchenQual = replace_na(KitchenQual, "TA"),
+         Functional = replace_na(Functional, "Typ"),
+         SaleType = replace_na(SaleType, "WD")) |>
+  left_join(frontage_medians, by = "Neighborhood") |>
+  mutate(LotFrontage = if_else(is.na(LotFrontage), med_frontage, LotFrontage)) |>
+  select(-med_frontage)
+
+# Should be 0
+sum(is.na(test_clean))
+
+## AI data cleaning ^
+```
+
+Train and test are stacked before making the model matrix so both get the same dummy columns.
+
+```{r}
+# Stack train and test so model.matrix makes the same dummy columns for both
+all_data <- bind_rows(train_clean |> mutate(set = "train"),
+                      test_clean |> mutate(set = "test"))
+
+x_all <- model.matrix(log(SalePrice) ~ . - Id - set, data = all_data)[, -1]
+
+x_train <- x_all[all_data$set == "train", ]
+x_test <- x_all[all_data$set == "test", ]
+
+y <- log(train_clean$SalePrice)
+y_test <- log(test_clean$SalePrice)
+
+dim(x_train)
+```
+
+# 2. Lasso model
+
+After making dummy variables there are 272 predictor columns, and a lot of the top predictors are correlated with each other, like `GarageCars` and `GarageArea`.
+Lasso shrinks weak coefficients to exactly 0, so it picks the variables and handles the collinearity at the same time.
+
+Lasso chooses the coefficients that minimize
+
+$$\frac{1}{2n}\sum_{i=1}^{n}\Big(y_i - \beta_0 - \sum_{j=1}^{p} x_{ij}\beta_j\Big)^2 + \lambda\sum_{j=1}^{p}|\beta_j|$$
+
+where $y_i$ is the log sale price, $n = 1458$ and $p = 272$.
+The first part rewards fitting the data and the second part penalizes large coefficients.
+A bigger $\lambda$ sets more coefficients to 0.
+
+## Choosing lambda
+
+$\lambda$ is picked with 10 fold cross validation, using the largest value within one standard error of the minimum error.
+This gives $\lambda = 0.0079$, which keeps 61 of the 272 columns and has a cross validated RMSE of 0.120 on log price.
+
+```{r, fig.cap = "10 fold cross validation error for each value of lambda. Orange points are the mean squared error on log price and grey bars show one standard error. The black dashed line is the lambda with the lowest error and the teal dashed line is the lambda we chose."}
+set.seed(4620)
+cv_lasso <- cv.glmnet(x_train, y, alpha = 1)
+
+cv_results <- tibble(log_lambda = log(cv_lasso$lambda),
+                     mse = cv_lasso$cvm,
+                     lower = cv_lasso$cvlo,
+                     upper = cv_lasso$cvup)
+
+cv_results |>
+  ggplot(aes(x = log_lambda, y = mse)) +
+  geom_errorbar(aes(ymin = lower, ymax = upper), color = "grey60", width = 0) +
+  geom_point(color = "darkorange") +
+  geom_vline(xintercept = log(cv_lasso$lambda.min), linetype = "dashed") +
+  geom_vline(xintercept = log(cv_lasso$lambda.1se), linetype = "dashed", color = "#2F5D62") +
+  labs(title = "Cross validation error by lambda",
+       x = "log(lambda)", y = "Mean squared error (log price)")
+
+cv_lasso$lambda.1se
+
+# Number of variables kept (not counting intercept)
+sum(coef(cv_lasso, s = "lambda.1se") != 0) - 1
+
+# CV RMSE
+sqrt(cv_lasso$cvm[cv_lasso$lambda == cv_lasso$lambda.1se])
+```
+
+```{r}
+# Variables lasso kept
+coef(cv_lasso, s = "lambda.1se") |>
+  as.matrix() |>
+  as_tibble(rownames = "variable") |>
+  rename(coef = 2) |>
+  filter(coef != 0, variable != "(Intercept)") |>
+  arrange(desc(abs(coef))) |>
+  slice_head(n = 10)
+```
+
+The biggest raw coefficients are mostly rare categories, so the standardized chart in section 5 is a better way to see which variables matter most.
+
+## BIC
+
+BIC is computed the same way R does it for `lm()` so it can be compared to the other models in our group.
+The lasso model has a BIC of about -1790 with 63 parameters.
+
+```{r}
+n <- nrow(x_train)
+
+pred <- predict(cv_lasso, newx = x_train, s = "lambda.1se") |> as.vector()
+rss <- sum((y - pred)^2)
+
+# Number of parameters: nonzero coefficients (including intercept) plus 1 for sigma
+k <- sum(coef(cv_lasso, s = "lambda.1se") != 0) + 1
+
+loglik <- -n / 2 * (log(2 * pi) + log(rss / n) + 1)
+bic_lasso <- -2 * loglik + k * log(n)
+bic_lasso
+```
+
+# 3. Assumptions
+
+Lasso is still a linear model, so it assumes log price is linear in the predictors and the errors are independent with constant variance and roughly normal.
+The residuals are centered on 0 with an even spread for most houses, but the model overpredicts the cheapest homes and the QQ plot has a heavy lower tail.
+This comes from a small number of very cheap abnormal sales, so the model is kept since the goal is prediction.
+
+```{r, fig.width = 10, fig.height = 4, fig.cap = "Residual checks on the training data. Left is residuals vs fitted log sale price, where the red line is 0 and the teal curve is a smooth trend. Right is a normal QQ plot, where points on the red line would mean the residuals are normal."}
+resid_data <- tibble(fitted = pred, resid = y - pred)
+
+p1 <- resid_data |>
+  ggplot(aes(x = fitted, y = resid)) +
+  geom_point(alpha = 0.3) +
+  geom_hline(yintercept = 0, color = "red") +
+  geom_smooth(method = "loess", se = FALSE, color = "#2F5D62") +
+  labs(title = "Residuals vs fitted", x = "Fitted log sale price", y = "Residual")
+
+p2 <- resid_data |>
+  ggplot(aes(sample = resid)) +
+  stat_qq(alpha = 0.4) +
+  stat_qq_line(color = "red") +
+  labs(title = "Normal QQ plot of residuals", x = "Theoretical quantiles", y = "Sample quantiles")
+
+p1 + p2
+```
+
+# 4. Test set results
+
+On the test set the RMSE on log price is 0.130, so a typical prediction is off by about 13%, and the R squared is 0.90.
+The median error is 6% and 72% of houses are predicted within 10% of their sale price.
+The test error is close to the CV error, so the model is not overfitting.
+
+```{r}
+# Predictions
+pred_log <- predict(cv_lasso, newx = x_test, s = "lambda.1se") |> as.vector()
+
+results <- tibble(Id = test_clean$Id,
+                  actual = test_clean$SalePrice,
+                  predicted = exp(pred_log),
+                  pct_error = abs(predicted / actual - 1))
+
+test_rmse_log <- sqrt(mean((y_test - pred_log)^2))
+test_rmse_dollars <- sqrt(mean((results$actual - results$predicted)^2))
+test_r2 <- 1 - sum((y_test - pred_log)^2) / sum((y_test - mean(y_test))^2)
+
+tibble(rmse_log = test_rmse_log, rmse_dollars = test_rmse_dollars, r2 = test_r2,
+       median_pct_error = median(results$pct_error),
+       within_10pct = mean(results$pct_error < 0.10))
+
+# Largest misses
+results |>
+  arrange(desc(pct_error)) |>
+  slice_head(n = 3)
+```
+
+The biggest miss is house 2550, a 5095 sq ft partial sale that sold for much less than its size suggests.
+It is the same kind of sale that was removed from train, and it pushes the RMSE in dollars up to about $44,500.
+Without it the RMSE on log price drops to 0.116.
+
+```{r, fig.cap = "Predicted vs actual sale price for the test set. Each point is one house and the red line is perfect prediction. House 2550 is left off so the other points are readable."}
+results |>
+  filter(Id != 2550) |>
+  ggplot(aes(x = actual, y = predicted)) +
+  geom_point(alpha = 0.3) +
+  geom_abline(color = "red") +
+  scale_x_continuous(labels = dollar) +
+  scale_y_continuous(labels = dollar) +
+  labs(title = "Lasso predictions vs actual sale price (test set)",
+       x = "Actual sale price", y = "Predicted sale price")
+```
+
+# 5. Interpretation
+
+Since the response is log price, each coefficient is about the percent change in price for a one unit increase, holding everything else fixed.
+Every extra 100 sq ft of living area adds about 2.7% and each point of overall quality adds about 7.2%.
+An extra garage space adds about 3.2%, new construction adds about 7.5%, and central air adds about 5.8%.
+Houses in Crawford sell for about 8.2% more, while two story PUD homes sell for about 4.5% less.
+
+```{r, fig.height = 5.5, fig.cap = "The 12 biggest lasso coefficients after scaling by each predictor's standard deviation, so variables in different units can be compared. Each bar is the change in log sale price for a one standard deviation increase in that predictor."}
+coef_table <- coef(cv_lasso, s = "lambda.1se") |>
+  as.matrix() |>
+  as_tibble(rownames = "variable") |>
+  rename(coef = 2) |>
+  filter(coef != 0, variable != "(Intercept)") |>
+  mutate(pct_change = (exp(coef) - 1) * 100)
+
+sds <- apply(x_train, 2, sd)
+
+coef_table <- coef_table |>
+  mutate(std_coef = coef * sds[variable]) |>
+  arrange(desc(abs(std_coef)))
+
+coef_table |>
+  slice_head(n = 12) |>
+  ggplot(aes(x = reorder(variable, std_coef), y = std_coef)) +
+  geom_col(fill = "#2F5D62") +
+  coord_flip() +
+  labs(title = "Strongest lasso predictors",
+       x = NULL, y = "Change in log price for a one SD increase")
+```
+
+# 6. Conclusion
+
+The lasso model predicts house prices well, with a typical error of about 13% on new data and an R squared of 0.90.
+Size and overall quality matter most, followed by age, basement, garage and neighborhood.
+The main weakness is unusual sales like foreclosures and partial sales, which the model tends to overprice.
