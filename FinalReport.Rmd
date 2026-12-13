@@ -1,0 +1,459 @@
+---
+title: "Final Report"
+author: "Group 2 STAT 4620"
+date: "`r Sys.Date()`"
+output: html_document
+---
+```{r, include=FALSE}
+# load libraries and data
+library(tidyverse)
+library(corrplot)
+library(knitr)
+library(MASS)
+library(caret)
+library(car)
+library(lmtest)
+library(scales)
+library(patchwork)
+library(glmnet)
+library(rpart)
+library(rpart.plot)
+library(knitr)
+
+train <- read.csv("~/Downloads/train_ames.csv")
+test <- read.csv("~/Downloads/test_new_ames.csv")
+```
+
+# Introduction
+
+## Description of the Dataset
+
+## Goal of the Analysis
+
+# Exploratory Data Analysis
+
+```{r eda-setup, include=FALSE}
+eda <- train
+
+# Extract sale price
+sale <- eda$SalePrice
+
+# Validate data
+stopifnot(!anyNA(sale), all(sale > 0), !anyNA(eda$Id))
+
+# Format prices as USD
+usd <- function(x) {
+  paste0("USD ", formatC(x, digits = 0, format = "f", big.mark = ","))
+}
+
+# Format price axis in thousands
+price_axis <- function(at) {
+  axis(2, at = at, labels = paste0(at / 1000, "k"), las = 1)
+}
+```
+
+## Training Data Overview
+
+We explored the Ames Housing training data to identify variables that might help predict SalePrice. Each row in the training data is one home sale. There are `r format(nrow(eda), big.mark = ",")` sales and `r ncol(eda) - 2` predictors, plus the sale price and an ID. Living area is numeric, overall quality is an ordered rating, and neighborhood is categorical. The dwelling type code (`MSSubClass`) looks numeric, but it represents categories. We found `r sum(duplicated(eda$Id))` duplicate IDs and `r sum(duplicated(eda))` duplicate rows. We used only the training data for this section.
+
+## Missing Values and Absent Features
+
+```{r eda-missing, echo=FALSE}
+missing_cols <- c("PoolQC", "LotFrontage", "GarageType", "BsmtQual",
+                  "MasVnrType", "MasVnrArea", "Electrical")
+n_missing <- colSums(is.na(eda[missing_cols]))
+knitr::kable(data.frame(
+  Variable = missing_cols, Missing = unname(n_missing),
+  Percent = round(100 * unname(n_missing) / nrow(eda), 1)
+), caption = "Selected fields with missing values in the training set.")
+garage_missing <- is.na(eda$GarageType)
+basement_missing <- is.na(eda$BsmtQual)
+garage_zero <- sum(garage_missing & eda$GarageArea == 0, na.rm = TRUE)
+basement_zero <- sum(basement_missing & eda$TotalBsmtSF == 0, na.rm = TRUE)
+```
+
+We checked the number of missing values and used the data dictionary to understand what they represented. A missing pool quality rating means the home has no pool. All `r garage_zero` homes with a missing garage type had zero garage area, and all `r basement_zero` homes with missing basement quality had zero basement area. Lot frontage was missing for `r n_missing[["LotFrontage"]]` sales. In the masonry veneer column, `None` means the home has no veneer. If we dropped every row with any missing value, we would lose `r round(100 * mean(!complete.cases(eda)), 1)`% of the training sales.
+
+## Sale Price Distribution
+
+To assess the shape of the response, we compared histograms of SalePrice and log(SalePrice) in Figure 1. The median sale price was `r usd(median(sale))`, and the mean was `r usd(mean(sale))`. Prices ranged from `r usd(min(sale))` to `r usd(max(sale))`. In Figure 1, the original prices have a long right tail. The log prices look more symmetric, so we tried modeling log sale price.
+
+```{r eda-price, echo=FALSE, fig.width=8.5, fig.height=3.7, fig.cap="Figure 1. Training sale prices in dollars (left) and after taking the natural log (right). Blue bars show the number of sales in each bin."}
+old_par <- par(mfrow = c(1, 2), mar = c(4.4, 4, 2, 1))
+hist(sale, breaks = 30, main = "Sale price", xlab = "Sale price (USD thousands)",
+     axes = FALSE, col = "#86B7CE", border = "white")
+ticks <- seq(0, 750000, 150000)
+axis(1, at = ticks, labels = ticks / 1000)
+axis(2, las = 1)
+hist(log(sale), breaks = 30, main = "Log sale price", xlab = "Natural log of sale price",
+     col = "#86B7CE", border = "white")
+par(old_par)
+```
+
+### Key Predictors and Unusual Sales
+
+We examined how overall quality and above-ground living area relate to SalePrice. As shown in Figure 2, homes with higher quality ratings and more living area generally sold for more. The correlations with sale price were `r sprintf("%.2f", cor(eda$OverallQual, sale))` for overall quality and `r sprintf("%.2f", cor(eda$GrLivArea, sale))` for above-ground living area. Figure 2 also shows two homes with more than 4,000 square feet of living area that sold for under USD 200,000. We kept both sales in the EDA and flagged them for a closer look during modeling.
+
+```{r eda-predictors, echo=FALSE, fig.width=8.5, fig.height=3.9, fig.cap="Figure 2. Training sale price by overall quality (left) and above-ground living area (right). The line inside each box marks the median, the box spans the middle 50% of sales, and open circles lie beyond the whiskers. Each gray scatterplot point represents one sale. Red triangles identify sales above 4,000 square feet and below USD 200,000."}
+flag <- eda$GrLivArea > 4000 & sale < 200000
+old_par <- par(mfrow = c(1, 2), mar = c(4.5, 4.8, 1.2, 0.8))
+axis_prices <- seq(0, 750000, 150000)
+boxplot(sale ~ OverallQual, data = eda, xlab = "Overall quality rating",
+        ylab = "Sale price (USD)", col = "#C5E0EC", yaxt = "n", ylim = c(0, 760000))
+price_axis(axis_prices)
+graphics::plot(eda$GrLivArea, sale, xlab = "Above-ground living area (sq ft)",
+     ylab = "Sale price (USD)", pch = 16, cex = 0.45, col = "#7A7A7A80",
+     yaxt = "n", ylim = c(0, 760000))
+price_axis(axis_prices)
+points(eda$GrLivArea[flag], sale[flag], pch = 17, cex = 1.2, col = "firebrick")
+par(old_par)
+```
+
+### Neighborhood Differences
+
+We compared sale prices across neighborhoods using the boxplots in Figure 3. Sale prices varied across neighborhoods. The homes sold in each neighborhood also differ in size, quality, and other features. We considered neighborhood, house age, and time since remodeling as possible predictors.
+
+```{r eda-neighborhood, echo=FALSE, fig.width=8.5, fig.height=6.1, fig.cap="Figure 3. Training sale prices across Ames neighborhoods, sorted by median. Box lines mark medians, boxes span the middle 50% of sales, and open circles mark observations beyond the whiskers. The number beside each neighborhood is its training sample size."}
+nb <- reorder(eda$Neighborhood, sale, median)
+counts <- table(eda$Neighborhood)
+nb_labels <- paste0(levels(nb), " (", counts[levels(nb)], ")")
+old_par <- par(mar = c(4.2, 8.6, 1, 1))
+boxplot(split(sale, nb), horizontal = TRUE, names = nb_labels, las = 1,
+        col = "#C5E0EC", cex.axis = 0.76, xaxt = "n",
+        xlab = "Sale price (USD thousands)", ylim = c(0, 760000))
+axis(1, at = axis_prices, labels = axis_prices / 1000)
+par(old_par)
+```
+
+## Predictor Correlations and Modeling
+
+### Collinearity Among Predictors
+
+We checked Pearson correlations between predictors that measure similar features. Garage capacity and garage area have a Pearson correlation of `r sprintf("%.2f", cor(eda$GarageCars, eda$GarageArea))`. Total basement area and first-floor area also overlap (`r sprintf("%.2f", cor(eda$TotalBsmtSF, eda$X1stFlrSF))`). Strongly correlated predictors can make individual regression coefficients harder to interpret.
+
+### Implications for Model Selection
+
+We used these findings to guide model development. For the multiple linear regression candidate, garage capacity and basement area represented features with overlapping measurements. For the broader predictor set, we considered Lasso because its penalty shrinks coefficients and can set some to zero. The right-skewed response motivated trying log sale price. We used training data for model selection and reserved the held-out test set for final evaluation.
+
+## Data and Analysis Sources
+
+Calculations use the course-provided training file and [Ames data dictionary](https://github.com/JunhoHwoang/STATS-4620-Final-Project-Group-2/blob/main/data/data_description.txt). This section synthesizes the group's [Yanjia EDA](https://github.com/JunhoHwoang/STATS-4620-Final-Project-Group-2/blob/main/eda_sabrina.Rmd), [Megan EDA](https://github.com/JunhoHwoang/STATS-4620-Final-Project-Group-2/blob/main/eda_megan.Rmd), [Junho EDA](https://github.com/JunhoHwoang/STATS-4620-Final-Project-Group-2/blob/main/eda_junho.Rmd), [Ajit EDA](https://github.com/JunhoHwoang/STATS-4620-Final-Project-Group-2/blob/main/house_prices_eda.Rmd), and [Hanxuan data checks](https://github.com/JunhoHwoang/STATS-4620-Final-Project-Group-2/blob/main/Hierarchical_RegressionByJerry.Rmd).
+
+# Model Analysis
+
+## Candidate Models
+
+We investigated several candidate models to compare their predictive performance and select the final model.
+
+## Multiple Linear Regression (MLR)
+
+We investigated MLR as a predictive modeling approach because it provides an interpretable way to examine the relationships between several explanatory variables and the response variable, SalePrice. Based on the EDA, we selected predictors that showed relatively strong relationships with SalePrice. We also considered potential multicollinearity and avoided including variables that represented similar characteristics. 
+
+### Model Fitting and Variable Selection
+
+```{r}
+# Select predictors
+model_vars <- c(
+  "SalePrice",
+  "OverallQual",
+  "GrLivArea",
+  "GarageCars",
+  "TotalBsmtSF",
+  "FullBath",
+  "YearBuilt",
+  "MasVnrArea",
+  "Fireplaces"
+)
+
+# Remove observations with missing values
+train_mlr <- train[
+  complete.cases(train[, model_vars]), 
+]
+
+# Fit MLR model
+mlr_model <- lm(
+  log(SalePrice) ~ OverallQual +
+    GrLivArea +
+    GarageCars +
+    TotalBsmtSF +
+    FullBath +
+    YearBuilt +
+    MasVnrArea +
+    Fireplaces,
+  data = train_mlr
+)
+
+summary(mlr_model)
+```
+
+The initial model included eight explanatory variables: OverallQual, GrLivArea, GarageCars, TotalBsmtSF, FullBath, YearBuilt, MasVnrArea, and Fireplaces. The model was fitted using the training dataset, with log-transformed SalePrice as the response variable. 
+
+We examined the estimated coefficients and p-values to analyze the relationship between each predictor and the response. The initial model indicated that FullBath and MasVnrArea were not statistically significant at the 5% significance level. This suggested that these variables provided limited additional explanatory information after accounting for the other predictors.
+
+### Stepwise Model Selection
+
+```{r}
+step_model <- stepAIC(
+  mlr_model,
+  direction = "backward",
+  trace = FALSE
+)
+
+summary(step_model)
+```
+
+To investigate if a simpler model could provide similar predictive performance, we used backward stepwise AIC. This procedure begins with the full model and iteratively removes predictors to improve the AIC, balancing model fit and complexity. The resulting model provided a more parsimonious model compared to the initial model. We used the selected predictors to fit a multiple linear regression model. 
+
+### Final Candidate Model
+```{r}
+mlr_model2 <- lm(
+  log(SalePrice) ~ OverallQual +
+    GrLivArea +
+    GarageCars +
+    TotalBsmtSF +
+    YearBuilt +
+    Fireplaces,
+  data = train_mlr
+)
+
+summary(mlr_model2)
+```
+
+Based on the results of the backward stepwise AIC procedure, we fitted a second model containing 6 predictors: OverallQual, GrLivArea, GarageCars, TotalBsmtSF, YearBuilt, and Fireplaces. The second model maintained a similar $R^2$ value to the initial model while having less predictors. This model was retained as our final MLR candidate for comparison with the other modeling approaches investigated by the group.
+
+```{r, echo=FALSE, fig.cap="Diagnostic plots for the multiple linear regression model. The four panels show residuals versus fitted values, a normal Q-Q plot of standardized residuals, the scale-location plot, and residuals versus leverage. The red lines indicate reference trends, while individual points represent observations."}
+# Diagnostic plots
+par(mfrow = c(2, 2))
+graphics::plot(mlr_model2)
+par(mfrow = c(1, 1))
+```
+
+We evaluated the assumptions of multiple linear regression using diagnostic plots. The residuals-versus-fitted plot was examined to assess linearity and constant error variance, while the normal Q-Q plot was used to evaluate the normality of the residuals. We also examined the scale-location and residuals-versus-leverage plots to find potential issues with unequal variance and influential observations. The diagnostic plots suggested evidence of heteroscedasticity and identified two potentially influential observations. These findings indicated that the constant variance assumption was not fully satisfied and that certain observations may have a large influence on the fitted model.
+
+### Model Validation
+```{r}
+set.seed(4620)
+
+control <- trainControl(
+  method = "cv",
+  number = 10
+)
+
+cv_mlr <- train(
+  formula(mlr_model2),
+  data = train_mlr,
+  method = "lm",
+  trControl = control
+)
+
+cv_mlr
+```
+
+To evaluate the predictive performance of the MLR model, we performed 10-fold cross validation using the training dataset. The resulting RMSE of 0.171 provided a measure of prediction error on the log-transformed SalePrice scale. This allowed us to compare the predictive performance of MLR compared to the other modeling methods tested.
+
+## Regression Tree
+
+### Set-up
+
+```{r regression-tree-setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  out.width = "95%"
+)
+
+required_vars <- c(
+  "SalePrice", "OverallQual", "GrLivArea", "GarageCars",
+  "TotalBsmtSF", "YearBuilt", "Fireplaces"
+)
+
+stopifnot(
+  all(required_vars %in% names(train)),
+  all(required_vars %in% names(test)),
+  all(complete.cases(train[, required_vars])),
+  all(complete.cases(test[, required_vars])),
+  all(train$SalePrice > 0),
+  all(test$SalePrice > 0)
+)
+
+tree_formula <- log(SalePrice) ~ OverallQual + GrLivArea +
+  GarageCars + TotalBsmtSF + YearBuilt + Fireplaces
+
+model_metrics <- function(actual, predicted) {
+  data.frame(
+    R2 = 1 - sum((actual - predicted)^2) /
+      sum((actual - mean(actual))^2),
+    RMSE = sqrt(mean((actual - predicted)^2)),
+    MAE = mean(abs(actual - predicted))
+  )
+}
+
+tree_summary <- function(model, label) {
+  predicted <- predict(model, newdata = train)
+  values <- model_metrics(log(train$SalePrice), predicted)
+  data.frame(
+    Model = label,
+    Terminal_Nodes = sum(model$frame$var == "<leaf>"),
+    Training_R2 = values$R2,
+    Training_RMSE = values$RMSE
+  )
+}
+```
+
+### Motivation and Model Definition
+
+We investigated a regression tree because it can represent nonlinear relationships and conditional interactions without specifying them in advance. To make the results comparable with the final multiple linear regression candidate, we used the same six predictors and modeled the natural logarithm of `SalePrice`.
+
+A regression tree recursively partitions the predictor space into regions $R_1,\ldots,R_M$. Within each terminal region, the fitted value is the mean log sale price of the training observations in that region. The splits are selected to reduce the residual sum of squares:
+
+$$
+\min_{R_1,\ldots,R_M}\sum_{m=1}^{M}\sum_{i:x_i\in R_m}
+\left(y_i-\bar{y}_{R_m}\right)^2.
+$$
+
+Unlike linear regression, a regression tree does not require a linear mean function, normally distributed errors, or constant variance to produce predictions. Its main risks are instability and overfitting, so tree size must be controlled and predictive performance must be validated.
+
+### Model Construction and Selection
+
+All model construction and selection used the training data only. We first fit a relatively large tree and used its 10-fold cross-validation table to obtain a cost-complexity value under the one-standard-error rule. We also fit the prespecified depth-four tree used in the final report. The depth restriction favors a tree that can be displayed and interpreted as a set of decision rules.
+
+```{r fit-models}
+set.seed(4620)
+
+original_tree <- rpart(
+  tree_formula,
+  data = train,
+  method = "anova",
+  control = rpart.control(
+    cp = 0.001,
+    minsplit = 20,
+    xval = 10
+  )
+)
+
+cp_table <- original_tree$cptable
+min_row <- which.min(cp_table[, "xerror"])
+one_se_limit <- cp_table[min_row, "xerror"] + cp_table[min_row, "xstd"]
+cp_1se <- max(cp_table[cp_table[, "xerror"] <= one_se_limit, "CP"])
+one_se_tree <- prune(original_tree, cp = cp_1se)
+
+set.seed(4620)
+final_tree <- rpart(
+  tree_formula,
+  data = train,
+  method = "anova",
+  control = rpart.control(
+    cp = 0.005,
+    minsplit = 20,
+    maxdepth = 4,
+    xval = 10
+  )
+)
+
+model_comparison <- rbind(
+  tree_summary(original_tree, "Original tree"),
+  tree_summary(one_se_tree, "1-SE pruned tree"),
+  tree_summary(final_tree, "Depth-four tree")
+)
+
+kable(
+  model_comparison,
+  digits = c(0, 0, 0, 4, 4),
+  col.names = c("Model", "Terminal nodes", "Training R-squared", "Training RMSE"),
+  caption = paste(
+    "Training fit and complexity of the candidate regression trees.",
+    "Training fit is reported for description, not as validation evidence."
+  )
+)
+```
+
+The original and 1-SE trees fit the training data more closely, but they contain 44 and 28 terminal nodes, respectively. We retained the depth-four tree with 13 terminal nodes as an interpretation-oriented compromise. This choice was made before examining final test performance; it is not presented as the cross-validation-optimal tree.
+
+### Final Tree and Interpretation
+
+```{r final-tree-plot, fig.width=15, fig.height=8, fig.cap="Final depth-four regression tree for log sale price. Each internal label gives a splitting rule; each terminal node reports the predicted log sale price, the percentage of training observations in the node, and the node sample size. Darker blue nodes have higher fitted values."}
+rpart.plot(
+  final_tree,
+  type = 2,
+  extra = 101,
+  fallen.leaves = TRUE,
+  box.palette = "Blues",
+  digits = 4,
+  tweak = 1.05
+)
+```
+
+Overall quality provides the first split, so it is the strongest initial separator of housing prices in this tree. Later branches use living area, basement area, garage capacity, and construction year under different conditions. These conditional rules illustrate how the tree captures nonlinear effects and interactions. `Fireplaces` was available to the model but was not used as a primary split in the final tree.
+
+```{r variable-importance, fig.width=8, fig.height=4.8, fig.cap="Relative split-based variable importance for the final depth-four tree. Bars show each predictor's share of the total improvement attributed by rpart; these percentages are descriptive and are not independent variance contributions."}
+importance <- sort(final_tree$variable.importance, decreasing = TRUE)
+importance <- 100 * importance / sum(importance)
+
+par(mar = c(4.5, 7.5, 1, 1))
+barplot(
+  rev(importance),
+  horiz = TRUE,
+  las = 1,
+  col = "steelblue",
+  border = NA,
+  xlab = "Relative importance (%)"
+)
+```
+
+### Validation and Predictive Performance
+
+We used 10-fold cross-validation within the training data to estimate out-of-sample performance during model development. The folds are fixed by the seed, and the same depth-four settings are refit in each training fold. Predictions are then pooled across the held-out folds. The independent test set is used only once for final performance reporting, as required by the project instructions.
+
+```{r cross-validation}
+set.seed(4620)
+fold_id <- sample(rep(1:10, length.out = nrow(train)))
+cv_prediction <- rep(NA_real_, nrow(train))
+
+for (fold in 1:10) {
+  cv_model <- rpart(
+    tree_formula,
+    data = train[fold_id != fold, ],
+    method = "anova",
+    control = rpart.control(
+      cp = 0.005,
+      minsplit = 20,
+      maxdepth = 4,
+      xval = 0
+    )
+  )
+
+  cv_prediction[fold_id == fold] <- predict(
+    cv_model,
+    newdata = train[fold_id == fold, ]
+  )
+}
+
+validation_results <- rbind(
+  "10-fold cross-validation" = model_metrics(
+    log(train$SalePrice), cv_prediction
+  ),
+  "Independent test set" = model_metrics(
+    log(test$SalePrice), predict(final_tree, newdata = test)
+  )
+)
+
+kable(
+  validation_results,
+  digits = 4,
+  col.names = c("R-squared", "RMSE", "MAE"),
+  caption = paste(
+    "Predictive performance of the depth-four regression tree on the natural-log price scale.",
+    "Lower RMSE and MAE indicate better prediction."
+  )
+)
+```
+
+The pooled cross-validation RMSE is 0.2076. On the independent test set, the model obtains $R^2 = 0.7572$, RMSE = 0.2021, and MAE = 0.1479 on the log-price scale. The similar cross-validation and test errors provide evidence that the reported test performance is plausible rather than an artifact of training fit.
+
+### Discussion
+
+The depth-four tree provides concise, interpretable decision rules and captures nonlinear structure that a main-effects linear model cannot express directly. Its main limitation is that a single tree can change when the training sample changes, and restricting depth sacrifices predictive accuracy for readability. Therefore, this model is most useful as an interpretable description of important conditional patterns; ensemble tree methods may provide more accurate and stable predictions.
+
+
