@@ -1,0 +1,110 @@
+---
+title: "4620final intro"
+author: "qiu.695"
+date: "`r Sys.Date()`"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Data Introduction
+
+## Background and Research Objectives
+
+The Ames Housing dataset contains information on residential property sales in Ames, Iowa. Each observation represents an individual house sale, with variables describing property size, structural characteristics, construction quality, location, and other housing features.
+
+The primary objective of this project is to identify the housing characteristics that are most strongly associated with sale prices and develop statistical models that accurately predict residential property values. We investigate multiple linear regression, LASSO regression, regression trees, and random forests to compare their predictive performance and interpretability.
+
+## Dataset Description
+
+The response variable is `SalePrice`, which represents the sale price of each property in U.S. dollars. The dataset contains a combination of numerical, ordinal, and nominal variables. Numerical variables include living area and basement area, ordinal variables include overall quality ratings, and nominal variables include neighborhood and building type. The `Id` variable serves as an observation identifier rather than a substantive predictor.
+
+## Training and Testing Data
+
+The data are divided into a training dataset and an independent testing dataset. The training dataset is used for exploratory data analysis, model fitting, variable selection, and model validation. The testing dataset is reserved for evaluating the final predictive performance of the selected models.
+
+Several models use the natural logarithm of `SalePrice` as the response variable to address the right-skewed distribution of housing prices. Predictive performance is compared using evaluation metrics such as RMSE and MAE on a consistent response scale.
+
+The following exploratory data analysis examines variable distributions, missing values, potential outliers, and relationships between housing characteristics and sale prices.
+
+## Dataset Overview
+
+The Ames Housing dataset contains residential property 
+sales in Ames, Iowa. Each observation represents an 
+individual house sale. The response variable is 
+`SalePrice`, measured in U.S. dollars.
+
+```{r dataset-overview, echo=FALSE}
+train <- read.csv("data/train.csv")
+test <- read.csv("data/test_new.csv")
+
+dataset_summary <- data.frame(
+  Dataset = c("Training Set", "Testing Set"),
+  Observations = c(nrow(train), nrow(test)),
+  Columns = c(ncol(train), ncol(test)),
+  Predictors = c(
+    sum(!names(train) %in% c("Id", "SalePrice")),
+    sum(!names(test) %in% c("Id", "SalePrice"))
+  )
+)
+
+knitr::kable(
+  dataset_summary,
+  caption = "Overview of the training and testing datasets before preprocessing."
+)
+```
+
+The training dataset is used for exploratory data analysis,
+model fitting, variable selection, and validation.
+The testing dataset is reserved for evaluating the final
+predictive performance of the selected models.
+
+## Key Variables
+
+The dataset includes numerical, ordinal, and nominal 
+variables that describe different aspects of residential
+properties.
+
+```{r variable-overview, echo=FALSE}
+variable_summary <- data.frame(
+  Variable = c(
+    "SalePrice",
+    "OverallQual",
+    "GrLivArea",
+    "GarageCars",
+    "TotalBsmtSF",
+    "YearBuilt",
+    "Fireplaces",
+    "Neighborhood"
+  ),
+  Description = c(
+    "Final sale price in USD",
+    "Overall material and finish quality",
+    "Above-ground living area in square feet",
+    "Garage capacity in number of cars",
+    "Total basement area in square feet",
+    "Original construction year",
+    "Number of fireplaces",
+    "Physical location within Ames"
+  ),
+  Type = c(
+    "Continuous",
+    "Ordinal",
+    "Numerical",
+    "Discrete",
+    "Numerical",
+    "Discrete",
+    "Discrete",
+    "Nominal"
+  )
+)
+
+knitr::kable(
+  variable_summary,
+  caption = "Selected variables and their descriptions."
+)
+```
